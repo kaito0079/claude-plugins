@@ -32,7 +32,7 @@ disable-model-invocation: true
 
 ⬛ MUST
 - `repo` か `terms.txt` がなければ、作り方を伝えて止まる。
-- 照合には `uv` を使う。なければ入れ方（`brew install uv` など）を伝えて止まる。
+- 照合は Docker で動かす。`docker info` が失敗したら、Docker を起動するよう伝えて止まる。起動しているのに失敗する場合は、サンドボックスが Docker への接続を止めていないか確かめ、サンドボックスの外で実行してよいかをユーザーに聞く。照合を省いて先に進まない。
 - `terms.txt` には、会社名・顧客名・製品名・プロジェクト名・社内システム名・社内ドメイン・関係者の名前と、その略称や英語表記をユーザーに書いてもらう。
 - `gh repo view <owner/name> --json visibility` で送り先が非公開か確かめる。公開なら、そのことを伝えて続けてよいかを聞く。
 
@@ -67,10 +67,11 @@ disable-model-invocation: true
 
 ### 3. 送り先の決まりを読み、既存のノートを探す
 
-送り先を、作業中のリポジトリの外の一時ディレクトリに clone し、ブランチを切る。普段使っている clone は使わない。
+送り先を、作業中のリポジトリの外の一時ディレクトリに clone し、ブランチを切る。普段使っている clone は使わない。一時ディレクトリは、Docker から読めるようにホームディレクトリの下に作る。
 
 ```bash
-WORK="$(mktemp -d)"
+mkdir -p ~/.cache/capture-decision
+WORK="$(mktemp -d ~/.cache/capture-decision/XXXXXX)"
 gh repo clone "$(cat ~/.config/capture-decision/repo)" "$WORK/repo"
 git -C "$WORK/repo" switch -c "knowledge/<テーマを表す英単語>"
 ```
@@ -98,12 +99,11 @@ PR の題名と本文は、`<一時ディレクトリ>/pr-title.txt` と `<一�
 
 ### 5. 照合して、ユーザーに全文を見せる
 
-コミットしたあと、送るもの全体（ブランチ名・全コミット・PR の題名と本文）を照合する。言葉の一覧との照合に加えて、形態素解析で固有名詞の候補を挙げる。解析は手元で行われ、文章は外部に送られない。
+コミットしたあと、送るもの全体（ブランチ名・全コミット・PR の題名と本文）を照合する。言葉の一覧との照合に加えて、形態素解析で固有名詞の候補を挙げる。ネットワークを切ったコンテナの中で動くので、文章は外部に送られない。初回だけイメージを作る。
 
 ```bash
-uv run --script "${CLAUDE_PLUGIN_ROOT}/skills/capture-decision/scan-outgoing.py" \
-  --repo <clone> --base origin/<既定のブランチ> \
-  --extra <一時ディレクトリ>/pr-title.txt <一時ディレクトリ>/pr-body.md
+bash "${CLAUDE_PLUGIN_ROOT}/skills/capture-decision/scan-outgoing.sh" \
+  <一時ディレクトリ> origin/<既定のブランチ>
 ```
 
 | 結果 | すること |

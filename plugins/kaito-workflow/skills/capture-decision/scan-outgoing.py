@@ -1,13 +1,11 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["janome==0.5.3"]
-# ///
+#!/usr/bin/env python3
 """Scan everything that a push and a pull request would send out.
 
 Usage:
-  uv run --script scan-outgoing.py --repo DIR --base origin/main
+  scan-outgoing.py --repo DIR --base origin/main
       [--terms FILE] [--allowed FILE] [--extra FILE ...]
+
+It needs the janome package. Use scan-outgoing.sh to run it in a container.
 
 Checks the branch name, every commit since the base (message, author, file
 paths, added lines) and the extra files (PR title and body).
@@ -95,7 +93,7 @@ def load_tokenizer():
     try:
         from janome.tokenizer import Tokenizer
     except ImportError as error:
-        raise ScanError("janome is not available; run this script with `uv run --script`") from error
+        raise ScanError("janome is not available; run scan-outgoing.sh instead") from error
     return Tokenizer()
 
 
