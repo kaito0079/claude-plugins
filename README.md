@@ -51,6 +51,7 @@ claude-plugins/
         ├── skills/
         │   ├── status-check/          /status-check - 作業の現在地と未決事項の整理
         │   ├── grill-me/              /kaito-workflow:grill-me - 計画を質問で詰める
+        │   ├── capture-decision/      /capture-decision - 設計判断を一般化してナレッジに送る
         │   ├── team-builder/          /team-builder - チーム並列実装
         │   └── learn-from-insights/   /learn-from-insights - /insights 集計→ルール提案
         └── bin/                       プラグインを入れると PATH に入る
@@ -74,6 +75,7 @@ hook 本体と `settings.json` への hook 登録は本リポに含めない。�
 | kaito-review | techdebt | `/techdebt` | セッション終了時。負債を検出しレポート |
 | kaito-workflow | status-check | `/status-check` | 作業の再開時や別のセッションで触った後。ブランチ・未 push のコミット・PR と CI を確認し、意図しないコミットが混ざっていないかも判定 |
 | kaito-workflow | grill-me | `/kaito-workflow:grill-me` | 計画・設計を決め切りたいとき。1 問ずつ選択肢とメリット・デメリット付きで聞き、最後に決定事項を要約。明示的に呼んだときだけ動く |
+| kaito-workflow | capture-decision | `/capture-decision` | 設計判断を残したいとき。固有名を除いて前提条件を一般化し、手元で全文を確認してから、個人のナレッジリポジトリに下書きの PR を作る。明示的に呼んだときだけ動く |
 | kaito-workflow | team-builder | `/team-builder` | 設計書やタスクから並列実装チームを構築。ドメイン分割＋レビュー |
 | kaito-workflow | learn-from-insights | `/learn-from-insights` | 公式 `/insights` の facets を横断集計し、CLAUDE.md / .claude/notes/ / memory への追加候補を提案 |
 
@@ -150,6 +152,18 @@ PR に未解決のレビュースレッドがあれば、指摘への対応が�
 「保留」や矛盾した回答も扱い、話し合っても決まらない問いは「要プロトタイプ」に回す。
 観点リストでの抜けの確認と premortem の後、決定事項・却下した選択肢・変更した決定・未決事項・次の一手を
 チャットに要約する。ファイルの編集はせず、作業を頼まれるまで実装に入らない。
+
+### `/capture-decision` - 設計判断を一般化してナレッジに送る
+
+```
+/capture-decision
+/capture-decision ページングの方式
+```
+
+会話から「どんな前提条件なら、何を、なぜ選ぶか」を取り出し、固有名を除いて数値を桁や幅に丸め、
+個人のナレッジリポジトリのノートにする。送ってはいけない言葉の一覧 (手元の
+`~/.config/capture-decision/terms.txt`) と照合し、全文を見せて OK をもらってから、push して下書きの PR を作る。
+最初に送り先と言葉の一覧を用意する。手順はスキルの `README.md` を参照。
 
 ### `/team-builder` - チーム並列実装
 
