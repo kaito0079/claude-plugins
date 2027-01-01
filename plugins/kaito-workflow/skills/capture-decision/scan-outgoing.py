@@ -1,16 +1,25 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["janome==0.5.3"]
+# ///
 """Scan everything that a push and a pull request would send out.
 
 Usage:
-  scan-outgoing.py --repo DIR --base origin/main [--terms FILE] [--extra FILE ...]
+  uv run --script scan-outgoing.py --repo DIR --base origin/main
+      [--terms FILE] [--allowed FILE] [--extra FILE ...]
 
 Checks the branch name, every commit since the base (message, author, file
 paths, added lines) and the extra files (PR title and body).
 
+Names are detected with a morphological analyzer that runs on this machine
+only. Proper nouns, words missing from its dictionary, and Latin-script words
+are listed as NAME unless they are in the allowed list.
+
 Exit codes:
   0  nothing found
   1  a listed term was found, or an item needs a human look
-  2  the scan could not run (missing or empty term list, dirty tree, git error)
+  2  the scan could not run (missing or empty term list, no analyzer, dirty tree, git error)
 """
 
 from __future__ import annotations
@@ -22,13 +31,18 @@ import sys
 import unicodedata
 from pathlib import Path
 
-DEFAULT_TERMS = Path.home() / ".config" / "capture-decision" / "terms.txt"
+CONFIG_DIR = Path.home() / ".config" / "capture-decision"
+DEFAULT_TERMS = CONFIG_DIR / "terms.txt"
+DEFAULT_ALLOWED = CONFIG_DIR / "allowed.txt"
+
+URL = re.compile(r"https?://[^\s)>\"']+")
+LATIN_WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[._+#-]+[A-Za-z0-9]+)*[+#]*")
 
 # Patterns that often identify a company or a person. They are reported as
 # REVIEW because legitimate notes can contain them (e.g. public document URLs).
 REVIEW_PATTERNS = {
     "email address": re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"),
-    "URL": re.compile(r"https?://[^\s)>\"']+"),
+    "URL": URL,
     "IPv4 address": re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])"),
     "ticket id": re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]{1,9}-\d+(?![A-Za-z0-9])"),
     "secret-like string": re.compile(
@@ -57,18 +71,54 @@ def git(repo: Path, *args: str) -> str:
     return result.stdout
 
 
-def load_terms(path: Path) -> list[tuple[int, str]]:
-    """Return (line number, normalized term) pairs."""
-    if not path.is_file():
-        raise ScanError(f"term list not found: {path}")
+def load_list(path: Path) -> list[tuple[int, str]]:
+    """Return (line number, normalized entry) pairs."""
     terms = []
     for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
         line = line.strip()
         if line and not line.startswith("#"):
             terms.append((number, normalize(line)))
+    return terms
+
+
+def load_terms(path: Path) -> list[tuple[int, str]]:
+    """Load the blocked terms. The list is required and must not be empty."""
+    if not path.is_file():
+        raise ScanError(f"term list not found: {path}")
+    terms = load_list(path)
     if not terms:
         raise ScanError(f"term list is empty: {path}")
     return terms
+
+
+def load_tokenizer():
+    try:
+        from janome.tokenizer import Tokenizer
+    except ImportError as error:
+        raise ScanError("janome is not available; run this script with `uv run --script`") from error
+    return Tokenizer()
+
+
+def find_names(text: str, tokenizer) -> list[tuple[str, str]]:
+    """Return (word, kind) pairs that may be names."""
+    text = URL.sub(" ", unicodedata.normalize("NFKC", text))
+    found = [(word, "Latin-script word") for word in LATIN_WORD.findall(text)]
+    word, kind = "", ""
+    for token in tokenizer.tokenize(LATIN_WORD.sub(" ", text)):
+        pos = token.part_of_speech.split(",")
+        is_word = pos[0] == "名詞" and pos[1] != "数" and re.search(r"[^\W\d_]", token.surface)
+        unknown = token.node_type == "UNKNOWN"
+        if is_word and (pos[1] == "固有名詞" or unknown):
+            label = f"proper noun ({pos[2]})" if pos[1] == "固有名詞" else "not in dictionary"
+            word, kind = word + token.surface, kind or label
+        elif word and is_word and pos[1] == "接尾":
+            word += token.surface
+        elif word:
+            found.append((word, kind))
+            word, kind = "", ""
+    if word:
+        found.append((word, kind))
+    return found
 
 
 def collect(repo: Path, base: str, extras: list[Path]) -> list[tuple[str, str]]:
@@ -122,17 +172,21 @@ def main() -> int:
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--base", required=True)
     parser.add_argument("--terms", type=Path, default=DEFAULT_TERMS)
+    parser.add_argument("--allowed", type=Path, default=DEFAULT_ALLOWED)
     parser.add_argument("--extra", type=Path, nargs="*", default=[])
     args = parser.parse_args()
 
     try:
         terms = load_terms(args.terms)
+        allowed = {entry for _, entry in load_list(args.allowed)} if args.allowed.is_file() else set()
+        tokenizer = load_tokenizer()
         items = collect(args.repo, args.base, args.extra)
     except (ScanError, OSError, UnicodeDecodeError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
 
     blocked = reviews = 0
+    names: dict[str, tuple[str, str, list[tuple[str, str]]]] = {}
     for location, text in items:
         folded = normalize(text)
         for number, term in terms:
@@ -145,8 +199,20 @@ def main() -> int:
                     continue
                 print(f"REVIEW {location}: {label}: {match}")
                 reviews += 1
-    print(f"Scanned {len(items)} items with {len(terms)} terms: {blocked} blocked, {reviews} to review")
-    return 1 if blocked or reviews else 0
+        if location.endswith("author/committer"):
+            continue
+        for word, kind in find_names(text, tokenizer):
+            key = normalize(word)
+            if key not in allowed:
+                names.setdefault(key, (word, kind, []))[2].append((location, text.strip()))
+    for word, kind, places in names.values():
+        location, text = places[0]
+        print(f"NAME   {word}: {kind}, {len(places)} place(s), first at {location}: {text[:80]}")
+    print(
+        f"Scanned {len(items)} items with {len(terms)} terms: "
+        f"{blocked} blocked, {reviews} to review, {len(names)} possible names"
+    )
+    return 1 if blocked or reviews or names else 0
 
 
 if __name__ == "__main__":
